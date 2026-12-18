@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+    <title>Math Class Courses and Study Help for Students</title>
+    <meta name="description" content="Free math class courses, lessons and study help for students.">
+<meta name="viewport" content="initial-scale=1, maximum-scale=1, user-scalable=no, shrink-to-fit=no">
+
+<!--
+  The Moto X3M Spooky Land build, streamed through this site's /api/mp proxy.
+
+  The upstream page has no #content or #orientation element, so the game
+  throws while booting and the start screen never answers. This page is the
+  game page itself, with those elements in place. <base> keeps the game's
+  relative asset and level paths pointing at the proxied folder.
+-->
+<base href="/api/mp/motox3m-spooky/">
+<link rel="stylesheet" href="assets/css/app.css" type="text/css">
+<style>
+  html, body { width: 100%; height: 100%; margin: 0; background: #000; overflow: hidden; }
+  #content { width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<div id="content"></div>
+<div id="orientation"></div>
+
+<script>
+// The mirror no longer holds the three display fonts the game's style sheets
+// ask for, so each font request answers 404 and the game text falls back to a
+// system font. The game adds those sheets while it boots; they are switched
+// off as they arrive (the fetch still finishes, so its load event fires) and
+// the same family names are declared with the site's own font instead.
+(function () {
+  var SHEET = /assets\/css\/(AllerDisplay|CfCrackBold|impact)\.css/i;
+  function mute(link) {
+    if (!SHEET.test(link.href || "")) return;
+    link.disabled = true;
+    link.media = "not all";
+  }
+  function apply() {
+    if (document.getElementById("moto-fonts")) return;
+    var style = document.createElement("style");
+    style.id = "moto-fonts";
+    style.textContent =
+      '@font-face{font-family:"Aller Display";src:url("/fonts/AlloVariableFriendly.woff2") format("woff2")}' +
+      '@font-face{font-family:"CfCrackBold";src:url("/fonts/AlloVariableFriendly.woff2") format("woff2")}' +
+      '@font-face{font-family:"Impact";src:url("/fonts/AlloVariableFriendly.woff2") format("woff2")}';
+    (document.head || document.documentElement).appendChild(style);
+  }
+  apply();
+  new MutationObserver(function (records) {
+    for (var i = 0; i < records.length; i++) {
+      var added = records[i].addedNodes;
+      for (var j = 0; j < added.length; j++) {
+        var node = added[j];
+        if (node.tagName === "LINK") mute(node);
+        else if (node.tagName === "STYLE") apply();
+      }
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+})();
+</script>
+
+<script src="assets/lib/nape.min.js"></script>
+<script src="motox3m.min.js"></script>
+<!-- The engine bundles Phaser, so its plugins load after it. -->
+<script src="assets/lib/dragonBones.min.js"></script>
+<script src="assets/lib/phaser-super-storage.min.js"></script>
+<script src="assets/lib/phaser-cachebuster.min.js"></script>
+
+<script>
+(function() {
+  const PANIC_KEY = "polytrack_panic_url";
+  const DEFAULT_PANIC = "https://classroom.google.com";
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "]" && !e.metaKey && !e.ctrlKey) {
+      window.location.replace(localStorage.getItem(PANIC_KEY) || DEFAULT_PANIC);
+    }
+  });
+})();
+</script>
+</body>
+</html>

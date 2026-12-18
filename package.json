@@ -1,0 +1,35 @@
+{
+  "name": "polytrack",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "npm run build:css && node scripts/export-catalog.mjs && node scripts/export-offline-packs.mjs && node scripts/build-client.mjs",
+    "build:css": "tailwindcss -i ./src/styles/tailwind.css -o ./dist/styles.css --minify",
+    "build:catalog": "node scripts/export-catalog.mjs",
+    "check:games": "node scripts/check-games.mjs",
+    "build:covers": "node scripts/build-game-covers.mjs",
+    "build:cover-art": "node scripts/fetch-cover-art.mjs",
+    "build:cover-meta": "node scripts/build-cover-derivatives.mjs",
+    "build:embeds": "node scripts/build-google-sites-embeds.mjs",
+    "build:packs": "node scripts/export-offline-packs.mjs",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@shadcn/react": "^0.3.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "framer-motion": "^14.14.0",
+    "lucide-react": "^0.460.0",
+    "opentype.js": "^2.0.2",
+    "qrcode-generator": "^1.4.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "redis": "^4.6.13",
+    "tailwind-merge": "^2.5.5"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "sharp": "^0.35.6",
+    "tailwindcss": "^3.4.19"
+  }
+}

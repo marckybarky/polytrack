@@ -1,0 +1,3 @@
+# Search engines must not index this site or any page on it.
+User-agent: *
+Disallow: /

@@ -1,0 +1,468 @@
+import { handleSiteApi } from "./worker-api.js";
+
+const HUB_ORIGIN = "https://polytrack-hub-api.sawyerbobk563.workers.dev";
+// Chat messages, names and photos live in Supabase behind the polytrack-chat
+// Edge Function. Keep this origin in sync with src/lib/hubApi.ts and vercel.json.
+const SUPABASE_CHAT_ORIGIN = "https://efhwczxmqkhceamczhtx.supabase.co";
+const CHAT_FUNCTION_PATH = "/functions/v1/polytrack-chat";
+const CHAT_IMAGE_PATH = /^\/api\/chat\/images\/([a-zA-Z0-9-]{8,64})$/;
+const CHAT_HOST = "poly2.benlaunches.icu";
+const CHAT_ORIGIN = `https://${CHAT_HOST}`;
+const CHAT_ORIGIN_ERROR = `Chat is only available on ${CHAT_HOST}.`;
+
+// Search engines must not index any route this Worker answers, including the
+// HTML shell, API responses and proxied game files.
+const NOINDEX_HEADER = "noindex, nofollow";
+
+function withNoIndex(response) {
+  const headers = new Headers(response.headers);
+  headers.set("X-Robots-Tag", NOINDEX_HEADER);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+const THUM_BASE = "https://image.thum.io/get/width/800/crop/800/";
+const MAX_COVER_BYTES = 4_000_000;
+
+const PROXY_ORIGINS = {
+  og: "https://www.onlinegames.io",
+  ogc: "https://cloud.onlinegames.io",
+  gh: "https://rawcdn.githack.com",
+  // The four shelf games load their Unity builds from hosts a school filter can
+  // block, so every file is requested from this origin instead.
+  raw: "https://raw.githubusercontent.com",
+  jsd: "https://cdn.jsdelivr.net",
+  skc: "https://googleusercontent.b-cdn.net",
+  skb: "https://smashkartsgc.b-cdn.net",
+  gs: "https://www.gstatic.com",
+  // Moto X3M 3 is the one game in its series that the mirror does not hold, so
+  // its build comes from Y8 through this origin instead.
+  y8: "https://storage.y8.com",
+};
+
+
+// Short names for the quality games that live off-site. The browser only ever
+// asks this origin, so a network that blocks the game's own host still plays it,
+// and the address no longer gives the title away.
+const GAME_ORIGINS = {
+  sl: "https://slope.benlaunches.icu",
+  bl: "https://bitlife.benlaunches.icu",
+  sr: "https://html5.gamemonetize.co/9km7avlf26r9se5gam8028uq4p6drmx1",
+};
+
+// A short path segment standing in for an upstream folder whose name was the
+// game's title.
+const EXTERNAL_GAME_ALIASES = {
+  ogc: { d: "/games/2025/unity4/dublix" },
+};
+// Font files the mirror may no longer hold; see proxyMathpapers.
+const FONT_FILE = /\/assets\/fonts\/.+\.(?:woff2?|ttf|otf|eot|svg)$/i;
+const MATHPAPERS_ALIASES = {
+  vx: "vex5",
+  // The mirror folder is "1v1lol-unblocked". A school filter can block the
+  // game on that word, so this site asks for "1v1lol" and the Worker maps the
+  // short name back to the mirror's own folder.
+  "1v1lol": "1v1lol-unblocked",
+};
+
+async function staticAsset(request, env, pathname) {
+  const response = await env.ASSETS.fetch(request);
+  // Allo's font files are large and never change in place, so let the browser
+  // keep them for a year. Workers only applies a _headers file to responses it
+  // serves itself, not to ones this Worker returns, so the rule lives here.
+  if (!pathname.startsWith("/fonts/") || response.status !== 200) return response;
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  return new Response(response.body, { status: 200, headers });
+}
+
+function withCors(response, cacheControl = "no-store") {
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", "*");
+  headers.set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+  headers.set("Access-Control-Allow-Headers", "Content-Type");
+  headers.set("Cache-Control", cacheControl);
+  return new Response(response.body, { status: response.status, headers });
+}
+
+function forwardedRequest(request, target, extraHeaders = {}, dropHeaders = []) {
+  const headers = new Headers(request.headers);
+  headers.delete("host");
+  headers.delete("content-length");
+  for (const name of dropHeaders) headers.delete(name);
+  for (const [key, value] of Object.entries(extraHeaders)) headers.set(key, value);
+  const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
+  const init = {
+    method: request.method,
+    headers,
+    body,
+    redirect: "manual",
+  };
+  // Node's Request requires duplex when forwarding a streamed body; Workers
+  // and browsers ignore the option.
+  if (body) init.duplex = "half";
+  return new Request(target, init);
+}
+
+async function proxyHub(request, pathname) {
+  const suffix = pathname.slice("/api/hub".length) || "/";
+  return fetch(forwardedRequest(request, `${HUB_ORIGIN}/api${suffix}${new URL(request.url).search}`));
+}
+
+const CHAT_CORS_HEADERS = {
+  "Access-Control-Allow-Origin": CHAT_ORIGIN,
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, apikey, authorization, x-client-info",
+  Vary: "Origin",
+};
+
+function refererOrigin(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.origin : "";
+  } catch {
+    return "";
+  }
+}
+
+function allowedChatOrigin(origin, referer) {
+  const originValue = typeof origin === "string" ? origin.trim() : "";
+  const refererValue = typeof referer === "string" ? referer.trim() : "";
+  if (originValue) {
+    if (originValue !== CHAT_ORIGIN) return false;
+    return !refererValue || refererOrigin(refererValue) === CHAT_ORIGIN;
+  }
+  return Boolean(refererValue) && refererOrigin(refererValue) === CHAT_ORIGIN;
+}
+
+export function isAllowedChatRequest(request) {
+  let hostname = "";
+  try {
+    hostname = new URL(request.url).hostname.toLowerCase().replace(/\.$/, "");
+  } catch {
+    return false;
+  }
+  if (hostname !== CHAT_HOST) return false;
+  return allowedChatOrigin(request.headers.get("origin"), request.headers.get("referer"));
+}
+
+function chatOriginDenied() {
+  return new Response(
+    JSON.stringify({ ok: false, error: CHAT_ORIGIN_ERROR, code: "origin_not_allowed" }),
+    {
+      status: 403,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        Vary: "Origin",
+      },
+    }
+  );
+}
+
+function withChatCors(response) {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(CHAT_CORS_HEADERS)) headers.set(name, value);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function chatJsonError(error, status, extra = {}) {
+  return new Response(JSON.stringify({ ok: false, error, ...extra }), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": CHAT_ORIGIN,
+      Vary: "Origin",
+    },
+  });
+}
+
+// Same-origin front door for the Supabase chat backend. School networks that
+// block supabase.co still reach chat through the site that served the page.
+async function proxyChat(request, pathname, env = {}) {
+  const image = pathname.match(CHAT_IMAGE_PATH);
+  if (image) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return chatJsonError("Use GET for a chat photo.", 405);
+    }
+    try {
+      const upstream = await fetch(
+        `${SUPABASE_CHAT_ORIGIN}/storage/v1/object/public/chat-photos/${image[1]}`,
+        { method: request.method }
+      );
+      if (!upstream.ok) return chatJsonError("That photo is gone.", 404);
+      const headers = new Headers(upstream.headers);
+      headers.set("Cache-Control", "public, max-age=31536000, immutable");
+      headers.set("Access-Control-Allow-Origin", CHAT_ORIGIN);
+      headers.set("Vary", "Origin");
+      return new Response(request.method === "HEAD" ? null : upstream.body, {
+        status: upstream.status,
+        headers,
+      });
+    } catch {
+      return chatJsonError("The chat service is unavailable right now.", 502);
+    }
+  }
+
+  const suffix = pathname.slice("/api/chat".length) || "/";
+  const isMessagePost = request.method === "POST" && (suffix === "/messages" || suffix === "/messages/");
+  const extraHeaders = {};
+  if (isMessagePost) {
+    const geminiKey = String(env?.GEMINI_API_KEY || "").trim();
+    if (!geminiKey) {
+      return chatJsonError("Unable to send messages.", 503, { code: "moderation_unavailable" });
+    }
+    extraHeaders["x-chat-gemini-key"] = geminiKey;
+  }
+  const target = `${SUPABASE_CHAT_ORIGIN}${CHAT_FUNCTION_PATH}${suffix}${new URL(request.url).search}`;
+  try {
+    return withChatCors(await fetch(forwardedRequest(request, target, extraHeaders)));
+  } catch {
+    return chatJsonError("The chat service is unavailable right now.", 502);
+  }
+}
+
+function safeExternalPath(pathname, prefix) {
+  const raw = pathname.slice(prefix.length);
+  if (!raw || raw.includes("..")) return null;
+  return raw;
+}
+
+function aliasedExternalPath(network, path) {
+  const [first, ...rest] = path.replace(/^\//, "").split("/");
+  const alias = EXTERNAL_GAME_ALIASES[network]?.[first];
+  if (!alias) return path;
+  return `${alias}${rest.length ? `/${rest.join("/")}` : ""}`;
+}
+
+async function proxyExternalGame(request, pathname) {
+  const match = pathname.match(/^\/api\/proxy\/(ogc|og|raw|jsd|skc|skb|gs|gh|y8)(\/.*)$/);
+  if (!match || match[2].includes("..")) return null;
+  const network = match[1];
+  // The Smash Karts CDNs sit behind bunny.net, which rejects a request that
+  // carries a foreign Referer. The game page sends no referrer, and the Worker
+  // drops it too, so both fetch paths look like a direct visit to the CDN.
+  const dropHeaders = network === "skc" || network === "skb" ? ["referer"] : [];
+  const target = `${PROXY_ORIGINS[network]}${aliasedExternalPath(network, match[2])}${new URL(request.url).search}`;
+  const upstream = await fetch(forwardedRequest(request, target, {}, dropHeaders));
+  // fetch hands back a decoded body, so the CDN's content-encoding and
+  // content-length no longer describe it. A browser that trusts them fails to
+  // decode the file, which is how a proxied script arrives and never runs.
+  const headers = new Headers(upstream.headers);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
+}
+
+async function proxyGamePage(request, pathname) {
+  const match = pathname.match(/^\/api\/g\/([a-z0-9]+)(\/.*)?$/);
+  if (!match || (match[2] || "").includes("..")) return null;
+  const origin = GAME_ORIGINS[match[1]];
+  if (!origin) return null;
+  const suffix = match[2] || "/";
+  return fetch(forwardedRequest(request, `${origin}${suffix}${new URL(request.url).search}`));
+}
+
+function aliasedMathpapersPath(suffix) {
+  const [first, ...rest] = suffix.split("/");
+  const alias = MATHPAPERS_ALIASES[first];
+  if (!alias) return suffix;
+  return [alias, ...rest].join("/");
+}
+
+async function proxyMathpapers(request, pathname, env) {
+  const rawSuffix = safeExternalPath(pathname, "/api/mp/");
+  const suffix = rawSuffix ? aliasedMathpapersPath(rawSuffix) : null;
+  if (!suffix || (request.method !== "GET" && request.method !== "HEAD")) {
+    return new Response(JSON.stringify({ ok: false, error: "Use GET or HEAD to load a game file." }), {
+      status: suffix ? 405 : 400,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }
+  const url = new URL(request.url);
+  const target = `https://games.mathpapers.org/${suffix}${url.search}`;
+  const headers = new Headers({
+    Referer: "https://mathpapers.org/",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+    Accept: request.headers.get("Accept") || "*/*",
+    "Accept-Encoding": "identity",
+  });
+  const range = request.headers.get("Range");
+  if (range) headers.set("Range", range);
+  let upstream = await fetch(new Request(target, { method: request.method, headers, redirect: "manual" }));
+  // The mirror answers a font it no longer holds with a redirect or a short
+  // "No Content" note. Moto X3M 2 and Spooky Land ask for three such font
+  // families, so the browser logged 404s and drew their text in a plain system
+  // font. A font file the mirror cannot serve is replaced with the site's own
+  // font, so every family still loads from this origin.
+  const fontSize = Number(upstream.headers.get("content-length") || "0");
+  const fontMissing = upstream.status >= 300 || (upstream.ok && fontSize > 0 && fontSize < 512);
+  if (request.method === "GET" && FONT_FILE.test(suffix) && fontMissing) {
+    const fallback = await env.ASSETS.fetch(
+      new Request(new URL("/fonts/AlloVariableFriendly.woff2", request.url), { method: "GET" }),
+    );
+    if (fallback.ok) {
+      try {
+        await upstream.body?.cancel();
+      } catch {}
+      return new Response(fallback.body, {
+        status: 200,
+        headers: {
+          "Content-Type": "font/woff2",
+          "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
+        },
+      });
+    }
+  }
+  // Cut the Rope picks its UI size from the window width. The mirror keeps only
+  // the 1024 set, so a narrow window asked for /images/768/... and every file
+  // came back as the mirror's redirect. The game counted a short load and sat on
+  // its own loader, and the menu had no buttons. A size the mirror does not keep
+  // now asks for the same file from the 1024 set instead.
+  const imageSizeDir = /\/images\/(\d{3,4})\//.exec(suffix);
+  if (request.method === "GET" && imageSizeDir && imageSizeDir[1] !== "1024" && !upstream.ok) {
+    const sizedTarget = target.replace(/\/images\/\d{3,4}\//, "/images/1024/");
+    const sizedFallback = await fetch(
+      new Request(sizedTarget, { method: "GET", headers, redirect: "manual" }),
+    );
+    if (sizedFallback.ok) {
+      try {
+        await upstream.body?.cancel();
+      } catch {}
+      upstream = sizedFallback;
+    }
+  }
+  if (upstream.status >= 300 && upstream.status < 400) {
+    return new Response(JSON.stringify({ ok: false, error: "That game file is not available." }), {
+      status: 404,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  }
+  // Game files never change under a given path, so the CDN (Vercel's, when this
+  // Worker answers a rewrite from there) holds assets for a week and the entry
+  // document only briefly. s-maxage is what lets that edge cache at all; the
+  // browser keeps the shorter max-age.
+  const cacheControl = /\.html?$/i.test(suffix)
+    ? "public, max-age=300, s-maxage=60, stale-while-revalidate=600"
+    : "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400";
+  const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
+  // Some mirrors link their own files from the origin root: 1v1lol's page asks
+  // for /1v1lol-unblocked/UnityLoader.js, its stylesheet and its logo. On this
+  // site those paths belong to us, so they 404 and the game sits on a white
+  // loader with a broken image. Sending root refs back through /api/mp/ keeps
+  // every file on the mirror, which is the prefix every deployment forwards
+  // here. Only the small entry document is buffered; the Unity build streams.
+  if (request.method === "GET" && upstream.ok && contentType.startsWith("text/html")) {
+    // 1v1lol's page names its mirror folder in every script and style it loads.
+    // Upstream keeps that name; the page this site hands the browser uses the
+    // short alias, so neither the page nor its files show the blocked word.
+    const html = (await upstream.text())
+      .replace(/\/1v1lol-unblocked\//g, "/api/mp/1v1lol/")
+      .replace(
+        /(\b(?:src|href|action|poster)=["'])\/(?!\/|api\/)/gi,
+        "$1/api/mp/",
+      );
+    const headers = new Headers(upstream.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    headers.set("Cache-Control", cacheControl);
+    return new Response(html, { status: upstream.status, headers });
+  }
+  const output = new Response(upstream.body, upstream);
+  output.headers.set("Cache-Control", cacheControl);
+  return output;
+}
+
+async function coverResponse(request) {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": "*" } });
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response(JSON.stringify({ ok: false, error: "Use GET for a game cover." }), { status: 405, headers: { "Content-Type": "application/json" } });
+  }
+  const target = new URL(request.url).searchParams.get("url") || "";
+  let parsed;
+  try {
+    parsed = new URL(target);
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || !/^https?:$/.test(parsed.protocol) || !parsed.hostname || parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") {
+    return new Response(JSON.stringify({ ok: false, error: "A public http(s) game page is required." }), { status: 400, headers: { "Content-Type": "application/json" } });
+  }
+  try {
+    const upstream = await fetch(`${THUM_BASE}${target}`, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", Accept: "image/*" } });
+    const type = (upstream.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+    if (!upstream.ok || !type.startsWith("image/")) return new Response(JSON.stringify({ ok: false, error: "That cover could not be captured." }), { status: 502, headers: { "Content-Type": "application/json" } });
+    const bytes = await upstream.arrayBuffer();
+    if (!bytes.byteLength || bytes.byteLength > MAX_COVER_BYTES) return new Response(JSON.stringify({ ok: false, error: "The cover was empty or too large." }), { status: 502, headers: { "Content-Type": "application/json" } });
+    return new Response(request.method === "HEAD" ? null : bytes, { status: 200, headers: { "Content-Type": type, "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400" } });
+  } catch {
+    return new Response(JSON.stringify({ ok: false, error: "The cover service did not answer." }), { status: 504, headers: { "Content-Type": "application/json" } });
+  }
+}
+
+async function handleRequest(request, env) {
+  const url = new URL(request.url);
+    const { pathname } = url;
+
+    if (pathname === "/api/cover") return coverResponse(request);
+    if (pathname === "/api/version" || pathname === "/api/version/") {
+      return env.ASSETS.fetch(new Request(new URL("/version.json", request.url), request));
+    }
+    // Routes that only existed as Vercel functions in api/ or as vercel.json
+    // rewrites. Handled before the generic /api/hub proxy so the alias
+    // /api/hub/submit-game keeps its Vercel meaning. Returns null for anything
+    // it does not own.
+    const siteApi = await handleSiteApi(request, url, env);
+    if (siteApi) return siteApi;
+
+    if (pathname === "/api/chat" || pathname.startsWith("/api/chat/")) {
+      if (!isAllowedChatRequest(request)) return chatOriginDenied();
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CHAT_CORS_HEADERS });
+      return proxyChat(request, pathname, env);
+    }
+    if (pathname.startsWith("/api/hub/")) {
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" } });
+      return withCors(await proxyHub(request, pathname));
+    }
+    // 1v1lol's page loads more of its own scripts after the HTML arrives, and
+    // those ask for /1v1lol-unblocked/... at the origin root. The HTML rewrite
+    // cannot see them, so send those requests to the mirror under the short
+    // alias as well; without this the game sits on a blank loader.
+    if (pathname.startsWith("/1v1lol-unblocked/")) {
+      return proxyMathpapers(
+        request,
+        `/api/mp/1v1lol${pathname.slice("/1v1lol-unblocked".length)}`,
+        env,
+      );
+    }
+    if (pathname.startsWith("/api/mp/")) return proxyMathpapers(request, pathname, env);
+    if (pathname.startsWith("/api/g/")) {
+      const proxied = await proxyGamePage(request, pathname);
+      if (proxied) return proxied;
+    }
+    if (pathname.startsWith("/api/proxy/og/") || pathname.startsWith("/api/proxy/ogc/") || pathname.startsWith("/api/proxy/gh/") || pathname.startsWith("/api/proxy/raw/") || pathname.startsWith("/api/proxy/jsd/") || pathname.startsWith("/api/proxy/skc/") || pathname.startsWith("/api/proxy/skb/") || pathname.startsWith("/api/proxy/gs/") || pathname.startsWith("/api/proxy/y8/")) return proxyExternalGame(request, pathname);
+
+    // A removed API route must answer 404, not the SPA: a JSON client cannot
+    // parse index.html.
+    if (pathname.startsWith("/api/")) {
+      return new Response(JSON.stringify({ ok: false, error: "Not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+
+    return staticAsset(request, env, pathname);
+}
+
+export default {
+  async fetch(request, env) {
+    return withNoIndex(await handleRequest(request, env));
+  },
+};

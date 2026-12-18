@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+    <title>Math Class Courses and Study Help for Students</title>
+    <meta name="description" content="Free math class courses, lessons and study help for students.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+
+
+<!-- The Unity loader, helper and build all come from jsDelivr through this
+     origin's proxy, so a network that blocks jsDelivr still plays the game. -->
+<script src="/api/proxy/jsd/gh/Heyayyu/BottleFlip3D@8e333396655a9fca388cf6b79bc28ff9fba5d707/Build/unityloader30.js"></script>
+<script src="/api/proxy/jsd/gh/greggman/webgl-helpers@06e3d45373af0f3ce8f58b472b61835d9678d23a/examples/unity/TemplateData/UnityProgress.js"></script>
+<link rel="stylesheet" href="/api/proxy/jsd/gh/greggman/webgl-helpers@06e3d45373af0f3ce8f58b472b61835d9678d23a/examples/unity/TemplateData/style.css">
+
+<script>
+  // The build tries to phone home to Unity's cloud config services; stub those out
+  // so it does not depend on them (and does not fail behind blockers).
+  window.UnityOpen   = window.UnityOpen   || function (url) { return url; };
+  window.UnityUrlFix = window.UnityUrlFix || function (url) { return url; };
+  (function () {
+    var BLOCK = /(config\.uca\.cloud\.unity3d\.com|cdp\.cloud\.unity3d\.com)/i;
+    var EMPTY_URL;
+    try { EMPTY_URL = URL.createObjectURL(new Blob(['{}'], { type: 'application/json' })); }
+    catch (_) { EMPTY_URL = 'data:application/json,{}'; }
+
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function () {
+      var args = Array.prototype.slice.call(arguments);
+      if (BLOCK.test(String(args[1] == null ? '' : args[1]))) args[1] = EMPTY_URL;
+      return origOpen.apply(this, args);
+    };
+    if (window.fetch) {
+      var origFetch = window.fetch;
+      window.fetch = function (input, init) {
+        var url = (typeof input === 'string') ? input : (input && input.url) || '';
+        if (BLOCK.test(url)) {
+          return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        }
+        return origFetch(input, init);
+      };
+    }
+  })();
+</script>
+
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #dfe8f1; }
+  .webgl-content#page {
+    position: fixed !important; inset: 0 !important; margin: 0 !important;
+    /* the template stylesheet centers with top/left:50% + translate(-50%,-50%); reset it */
+    top: 0 !important; left: 0 !important; transform: none !important;
+    display: flex !important; align-items: center !important; justify-content: center !important;
+    width: 100vw !important; height: 100vh !important;
+  }
+  #gameContainer {
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background: transparent;
+  }
+  #gameContainer canvas {
+    display: block; max-width: 100vw; max-height: 100vh;
+    image-rendering: optimizeSpeed;
+  }
+  .webgl-content .logo, .webgl-content .progress { position: absolute !important; }
+</style>
+</head>
+<body>
+  <div id="page" class="webgl-content">
+    <div id="gameContainer"></div>
+  </div>
+
+  <script>
+    var BUILD = "/api/proxy/jsd/gh/Heyayyu/BottleFlip3D@8e333396655a9fca388cf6b79bc28ff9fba5d707/Build";
+    var DESIGN_W = 720, DESIGN_H = 1280;
+
+    var gameInstance = UnityLoader.instantiate(
+      "gameContainer",
+      BUILD + "/bottleflip.json",
+      {
+        onProgress: UnityProgress,
+        Module: {
+          onRuntimeInitialized: function () {
+            UnityProgress(gameInstance, "complete");
+            fitGame();
+          }
+        }
+      }
+    );
+
+    function getCanvas() { return document.querySelector('#gameContainer canvas'); }
+
+    // The game is designed as a portrait 720x1280 board: letterbox it to fit any screen.
+    function fitGame() {
+      var canvas = getCanvas();
+      if (!canvas) return;
+
+      var vw = window.innerWidth, vh = window.innerHeight;
+      var scale = Math.min(vw / DESIGN_W, vh / DESIGN_H);
+      var cssW = Math.round(DESIGN_W * scale);
+      var cssH = Math.round(DESIGN_H * scale);
+
+      canvas.style.width = cssW + 'px';
+      canvas.style.height = cssH + 'px';
+
+      var dpr = window.devicePixelRatio || 1;
+      try {
+        var mod = gameInstance && gameInstance.Module;
+        if (mod && typeof mod.setCanvasSize === 'function') {
+          mod.setCanvasSize(Math.floor(cssW * dpr), Math.floor(cssH * dpr));
+        } else {
+          canvas.width = Math.floor(cssW * dpr);
+          canvas.height = Math.floor(cssH * dpr);
+        }
+      } catch (e) {}
+
+      var gc = document.getElementById('gameContainer');
+      gc.style.width = cssW + 'px';
+      gc.style.height = cssH + 'px';
+    }
+
+    window.addEventListener('resize', fitGame);
+    window.addEventListener('orientationchange', fitGame);
+    document.addEventListener('fullscreenchange', fitGame);
+    new MutationObserver(fitGame).observe(document.getElementById('gameContainer'), { childList: true });
+  </script>
+<script>
+(function() {
+  const PANIC_KEY = "polytrack_panic_url";
+  const DEFAULT_PANIC = "https://classroom.google.com";
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "]" && !e.metaKey && !e.ctrlKey) {
+      window.location.replace(localStorage.getItem(PANIC_KEY) || DEFAULT_PANIC);
+    }
+  });
+})();
+</script>
+</body>
+</html>

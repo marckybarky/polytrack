@@ -1,0 +1,32 @@
+[build]
+  command = "npm run build && rm -rf node_modules"
+  publish = "."
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# Search engines must not index any page of this site.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+# The Allo files never change under a given path, so the browser keeps them for
+# a year instead of revalidating them on every visit.
+[[headers]]
+  for = "/fonts/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+# Static hosting with the primary Cloudflare deployment as the API backend.
+[[redirects]]
+  from = "/api/*"
+  to = "https://games.mathclass.uk/api/:splat"
+  status = 200
+  force = true
+
+# SPA routes (/games, /game/*, /bug, /settings) all render index.html.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
